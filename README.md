@@ -8,6 +8,14 @@ FieldTrack lets field agents record shop visits on Android and iOS with intermit
 - Log Visit validates the shop name and outcome, accepts optional notes, and saves offline.
 - Each visit shows its sync status. Automatic retries use persisted backoff, and **Sync now** can retry immediately while connected.
 
+## Demo video
+
+[Watch the FieldTrack demo (MP4)](demo/fieldtrack_demo.mp4) · [View the thumbnail](demo/thumbnail.png)
+
+Recorded on a Samsung SM-X115 Android tablet. The demo shows visits saved online and offline, SQLite persistence after a force-stop, automatic sync after reconnection, and a simulated failure followed by a successful retry. It ends with all three visits marked **Synced**.
+
+Open the MP4 directly or download it and play it locally if GitHub displays a file page.
+
 ## Getting started
 
 Use Flutter 3.47 with Dart 3.13, the Android SDK, and an Android emulator or device. Android Studio's bundled JDK works for this project. For iOS, use macOS with Xcode and an iOS 15 or newer simulator or device. Run `flutter doctor` to check your toolchain and `flutter devices` to check your target.
