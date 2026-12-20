@@ -28,7 +28,9 @@ class _LogVisitScreenState extends State<LogVisitScreen> {
       outcome: _outcome!,
       note: _note.text,
     );
-    if (saved && mounted) Get.back<void>();
+    if (saved && mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Get.back<void>();
+    }
   }
 
   @override
@@ -95,6 +97,7 @@ class _LogVisitScreenState extends State<LogVisitScreen> {
                       DropdownButtonFormField<VisitOutcome>(
                         initialValue: _outcome,
                         isExpanded: true,
+                        itemHeight: null,
                         decoration: const InputDecoration(labelText: 'Outcome'),
                         items: [
                           for (final outcome in VisitOutcome.values)

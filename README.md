@@ -10,7 +10,7 @@ FieldTrack lets field agents record shop visits on Android and iOS with intermit
 
 ## Getting started
 
-Use Flutter 3.47 with Dart 3.13, an Android SDK with a compatible JDK, and an Android emulator or device. For iOS, use macOS with Xcode and the iOS simulator or a configured device. Run `flutter doctor` to check your local toolchain and `flutter devices` to check your target.
+Use Flutter 3.47 with Dart 3.13, the Android SDK, and an Android emulator or device. Android Studio's bundled JDK works for this project. For iOS, use macOS with Xcode and an iOS 15 or newer simulator or device. Run `flutter doctor` to check your toolchain and `flutter devices` to check your target.
 
 From the repository root:
 
@@ -57,9 +57,9 @@ The database is versioned. It indexes the creation timestamp and the sync queue.
 
 1. The form prevents concurrent saves and uses one UUID per draft. Repeating a save after an uncertain local error leaves the first committed row intact. A successful local save immediately returns the agent to the dashboard.
 2. Startup, a new visit, reconnection, app resume, manual sync, and a retry deadline can wake the same worker. Overlapping triggers share a worker. The worker processes eligible rows sequentially, oldest first.
-3. The worker commits `syncing` and `last_attempt_at` before submission. A successful response commits `synced`. An API exception or a request exceeding 10 seconds commits `failed` with the next retry time. The retry delay starts at 5 seconds, doubles on each failure, and caps at 5 minutes.
-4. Startup recovery returns interrupted `syncing` rows to `pending`. Stored failed rows are eligible when their deadlines pass. While online, a single timer wakes the worker at the earliest deadline. **Sync now** can bypass the delay for failed rows. An explicitly offline connection pauses API attempts until the device reconnects.
-5. Every attempt uses the same UUID. If the process exits or a request times out after the API accepts it, the next attempt uses the same key. The fake API deduplicates accepted keys for the lifetime of that API instance.
+3. The worker commits `syncing` and `last_attempt_at` before submission. If the device goes offline during that write, the worker restores the row's previous sync state. A successful response commits `synced`. An API exception or a timeout commits `failed` with the next retry time. The request deadline is 10 seconds. The retry delay starts at 5 seconds, doubles on each failure, and caps at 5 minutes.
+4. Startup recovery returns interrupted `syncing` rows to `pending`. Stored failed rows become eligible when their deadlines pass. A failed row missing its deadline is eligible immediately. While online, a single timer wakes the worker at the earliest deadline. **Sync now** can bypass the delay for failed rows. A known offline state pauses new API attempts until the device reconnects.
+5. Every attempt uses the same UUID. The fake API enforces the deadline before processing a timed-out request and deduplicates accepted keys for the lifetime of that API instance.
 
 The online badge reports that the device has a network interface. Requests can still fail on a captive portal or during an outage. [Connectivity plugin behavior](https://pub.dev/packages/connectivity_plus/versions/6.1.5)
 
@@ -72,7 +72,7 @@ flutter run --dart-define=FAKE_API_FAILURES=1
 ```
 
 1. Enable airplane mode and turn off Wi-Fi if it remains enabled. Log a visit and confirm it appears as **Pending**.
-2. Close and reopen the app while offline. The saved visit should still be present.
+2. Stop the app process and reopen it while offline. The saved visit should still be present.
 3. Restore connectivity. The visit enters **Syncing**, then **Failed** after its first simulated request.
 4. Wait about five seconds for automatic retry, or select **Sync now** as soon as the failure is visible. The next attempt should mark the visit **Synced**.
 
@@ -86,13 +86,14 @@ flutter analyze
 flutter test
 ```
 
-The test suite uses an in-memory queue, deterministic API responses and a controllable clock and scheduler. It covers successful submission, automatic retry, persisted deadlines across worker restarts, offline recovery of interrupted attempts, early manual retry, overlapping triggers and new work, request timeouts, and capped backoff. The tests run without a network, device, or SQLite plugin instance.
+The test suite uses an in-memory queue, deterministic API responses and a controllable clock and scheduler. It covers successful submission, automatic and manual retry, persisted deadlines across worker restarts, interrupted attempts, a disconnect just before submission, a missing retry deadline, overlapping triggers, and timeouts without late acceptance. It also checks that a failed local acknowledgement retries the same accepted UUID. The tests run without a network, device, or SQLite plugin instance. The Android emulator smoke check uses the real sqflite plugin to confirm that an offline visit survives a force-stop and syncs after reconnection.
 
 ## Decisions and limitations
 
 - The SQLite row is both the visit record and the sync queue entry. This keeps the local write atomic and the assessment small.
-- The fake API runs locally. It simulates latency, failures and idempotency in memory. It has no backend or cross-process acceptance record. A request timeout ends the worker's wait, while the original API operation can still finish.
+- The fake API runs locally and stores accepted IDs in memory. A production API adapter would need to enforce request deadlines and a server would need to persist idempotency keys.
 - Automatic sync needs a running app process. Mobile OS suspension can delay timer callbacks, and a terminated app resumes synchronization on its next launch.
+- Runtime verification covers Android. The iOS scaffold requires verification on macOS. The Android release build uses development signing for assessment runs.
 - One improvement would be a backend endpoint that stores visits and their idempotency keys in a single transaction. A retry after an ambiguous timeout or app restart could then confirm the original result across devices and processes.
 
 ## How Codex was used

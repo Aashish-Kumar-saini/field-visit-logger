@@ -82,6 +82,7 @@ class SyncService {
   }
 
   Future<void> _run(Completer<void> completion) async {
+    var settledActivity = SyncActivity.idle;
     _activity.value = SyncActivity.working;
     try {
       if (_needsRecovery) {
@@ -114,13 +115,11 @@ class SyncService {
       _scheduleRetry(storageRetryDelay);
       debugPrint('FieldTrack storage sync error: $error');
       debugPrintStack(stackTrace: stack);
-      _activity.value = SyncActivity.storageError;
+      settledActivity = SyncActivity.storageError;
     } finally {
       _manualHandled = false;
       _running = null;
-      if (_activity.value == SyncActivity.working) {
-        _activity.value = SyncActivity.idle;
-      }
+      _activity.value = settledActivity;
       completion.complete();
     }
   }
@@ -132,12 +131,19 @@ class SyncService {
       clearNextRetryAt: true,
     );
     await _queue.updateSync(attempt);
+    if (_closed || !_canSync()) {
+      // The connection changed while the syncing marker was being committed.
+      await _queue.updateSync(visit);
+      return;
+    }
 
     try {
-      await _api
-          .submit(attempt, idempotencyKey: visit.id)
-          .timeout(requestTimeout);
-    } catch (_) {
+      await _api.submit(
+        attempt,
+        idempotencyKey: visit.id,
+        timeout: requestTimeout,
+      );
+    } on Exception {
       final failures = visit.retryCount + 1;
       await _queue.updateSync(
         attempt.copyWith(

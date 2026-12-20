@@ -1,7 +1,14 @@
+import 'dart:async';
+
 import 'visit.dart';
 
 abstract interface class VisitApi {
-  Future<void> submit(VisitModel visit, {required String idempotencyKey});
+  /// Stops waiting and releases client-side request resources at [timeout].
+  Future<void> submit(
+    VisitModel visit, {
+    required String idempotencyKey,
+    required Duration timeout,
+  });
 }
 
 class FakeApiService implements VisitApi {
@@ -21,9 +28,17 @@ class FakeApiService implements VisitApi {
   Future<void> submit(
     VisitModel visit, {
     required String idempotencyKey,
+    required Duration timeout,
   }) async {
     if (idempotencyKey != visit.id) {
       throw ArgumentError('The idempotency key must match the visit ID.');
+    }
+    if (latency > timeout) {
+      await Future<void>.delayed(timeout);
+      throw TimeoutException(
+        'Simulated request exceeded its deadline',
+        timeout,
+      );
     }
     if (latency > Duration.zero) await Future<void>.delayed(latency);
     if (_accepted.contains(idempotencyKey)) return;

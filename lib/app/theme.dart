@@ -42,6 +42,7 @@ ThemeData fieldTrackTheme() {
       filled: true,
       fillColor: colors.surface,
       contentPadding: const EdgeInsets.all(16),
+      errorMaxLines: 3,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),

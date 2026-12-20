@@ -22,12 +22,12 @@ class VisitRepository implements SyncQueue {
 
   Future<void> insert(VisitModel visit) async {
     final db = await _database.connection;
-    // Repeating the same draft keeps the first committed row intact.
-    await db.insert(
-      VisitDatabase.table,
-      visit.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
+    try {
+      await db.insert(VisitDatabase.table, visit.toMap());
+    } on DatabaseException catch (error) {
+      // Repeating the same draft keeps the first committed row intact.
+      if (!error.isUniqueConstraintError('visits.id')) rethrow;
+    }
     _notifyChanged();
   }
 
@@ -55,7 +55,8 @@ class VisitRepository implements SyncQueue {
       VisitDatabase.table,
       where: manual
           ? 'sync_status IN (?, ?)'
-          : 'sync_status = ? OR (sync_status = ? AND next_retry_at <= ?)',
+          : 'sync_status = ? OR (sync_status = ? '
+                'AND (next_retry_at IS NULL OR next_retry_at <= ?))',
       whereArgs: [
         SyncStatus.pending.name,
         SyncStatus.failed.name,

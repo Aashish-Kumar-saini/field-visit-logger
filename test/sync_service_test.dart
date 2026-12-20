@@ -45,14 +45,22 @@ void main() {
           usingApi: _CallbackApi((payload, key) async {
             submittedKeys.add(key);
             expect(queue.rows[key]?.syncStatus, SyncStatus.syncing);
-            await api.submit(payload, idempotencyKey: key);
+            await api.submit(
+              payload,
+              idempotencyKey: key,
+              timeout: const Duration(seconds: 10),
+            );
           }),
         ).close,
       );
 
       await service.requestSync();
       await service.requestSync();
-      await api.submit(visit, idempotencyKey: visit.id);
+      await api.submit(
+        visit,
+        idempotencyKey: visit.id,
+        timeout: const Duration(seconds: 10),
+      );
 
       final stored = queue.rows[visit.id]!;
       expect(submittedKeys, [visit.id]);
@@ -218,23 +226,92 @@ void main() {
     },
   );
 
-  test(
-    'a request timeout leaves the visit failed with a persisted deadline',
-    () async {
-      final lateResponse = Completer<void>();
-      addTearDown(
-        start(
-          usingApi: _CallbackApi((_, _) => lateResponse.future),
-          timeout: Duration.zero,
-        ).close,
-      );
-      await service.requestSync();
-      lateResponse.complete();
+  testWidgets(
+    'a timed-out request leaves no late acceptance and persists a retry',
+    (tester) async {
+      api = FakeApiService(latency: const Duration(seconds: 20));
+      addTearDown(start(timeout: const Duration(seconds: 1)).close);
+      final syncing = service.requestSync();
+      await tester.pump();
+      expect(queue.rows.values.single.syncStatus, SyncStatus.syncing);
+      await tester.pump(const Duration(seconds: 1));
+      await syncing;
 
       final visit = queue.rows.values.single;
       expect(visit.syncStatus, SyncStatus.failed);
       expect(visit.retryCount, 1);
-      expect(visit.nextRetryAt, isNotNull);
+      expect(visit.nextRetryAt, clock.now.add(const Duration(seconds: 5)));
+
+      await tester.pump(const Duration(seconds: 20));
+      expect(api.acceptedCount, 0);
+    },
+  );
+
+  test(
+    'a disconnect while marking syncing restores the previous state',
+    () async {
+      queue.onUpdate = (visit) {
+        if (visit.syncStatus == SyncStatus.syncing) online = false;
+      };
+      addTearDown(start().close);
+      await service.requestSync();
+
+      final pending = queue.rows.values.single;
+      expect(pending.syncStatus, SyncStatus.pending);
+      expect(pending.lastAttemptAt, isNull);
+      expect(pending.retryCount, 0);
+      expect(api.acceptedCount, 0);
+
+      queue.onUpdate = null;
+      online = true;
+      await service.requestSync();
+      expect(queue.rows.values.single.syncStatus, SyncStatus.synced);
+      expect(api.acceptedCount, 1);
+    },
+  );
+
+  test('a failed row missing its deadline is eligible on startup', () async {
+    final queued = queue.rows.values.single;
+    queue.rows[queued.id] = queued.copyWith(syncStatus: SyncStatus.failed);
+    addTearDown(start().close);
+    await service.requestSync();
+    expect(queue.rows.values.single.syncStatus, SyncStatus.synced);
+  });
+
+  test(
+    'a failed local acknowledgement retries with the same accepted ID',
+    () async {
+      final submittedKeys = <String>[];
+      queue.onUpdate = (row) {
+        if (row.syncStatus == SyncStatus.synced) {
+          queue.onUpdate = null;
+          throw StateError('Simulated failed SQLite update');
+        }
+      };
+      addTearDown(
+        start(
+          usingApi: _CallbackApi((visit, key) async {
+            submittedKeys.add(key);
+            await api.submit(
+              visit,
+              idempotencyKey: key,
+              timeout: const Duration(seconds: 10),
+            );
+          }),
+        ).close,
+      );
+
+      await service.requestSync();
+      expect(service.activity.value, SyncActivity.storageError);
+      expect(queue.rows.values.single.syncStatus, SyncStatus.syncing);
+      expect(api.acceptedCount, 1);
+
+      clock.advance(const Duration(seconds: 5));
+      expect(clock.fired, 1);
+      await service.requestSync();
+      expect(queue.rows.values.single.syncStatus, SyncStatus.synced);
+      expect(submittedKeys, ['visit-1', 'visit-1']);
+      expect(api.acceptedCount, 1);
     },
   );
 
@@ -259,6 +336,7 @@ class _MemoryQueue implements SyncQueue {
     : rows = {for (final visit in visits) visit.id: visit};
 
   final Map<String, VisitModel> rows;
+  void Function(VisitModel)? onUpdate;
 
   @override
   Future<void> recoverInterrupted() async {
@@ -278,7 +356,7 @@ class _MemoryQueue implements SyncQueue {
         (row) =>
             row.syncStatus == SyncStatus.pending ||
             (row.syncStatus == SyncStatus.failed &&
-                (manual || !row.nextRetryAt!.isAfter(now))),
+                (manual || row.nextRetryAt?.isAfter(now) != true)),
       )
       .toList();
 
@@ -287,14 +365,18 @@ class _MemoryQueue implements SyncQueue {
     final deadlines =
         rows.values
             .where((row) => row.syncStatus == SyncStatus.failed)
-            .map((row) => row.nextRetryAt!)
+            .map((row) => row.nextRetryAt)
+            .whereType<DateTime>()
             .toList()
           ..sort();
     return deadlines.firstOrNull;
   }
 
   @override
-  Future<void> updateSync(VisitModel visit) async => rows[visit.id] = visit;
+  Future<void> updateSync(VisitModel visit) async {
+    onUpdate?.call(visit);
+    rows[visit.id] = visit;
+  }
 }
 
 class _CallbackApi implements VisitApi {
@@ -303,8 +385,11 @@ class _CallbackApi implements VisitApi {
   final Future<void> Function(VisitModel, String) submitVisit;
 
   @override
-  Future<void> submit(VisitModel visit, {required String idempotencyKey}) =>
-      submitVisit(visit, idempotencyKey);
+  Future<void> submit(
+    VisitModel visit, {
+    required String idempotencyKey,
+    required Duration timeout,
+  }) => submitVisit(visit, idempotencyKey);
 }
 
 class _TestClock {

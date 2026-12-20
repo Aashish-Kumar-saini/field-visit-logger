@@ -42,10 +42,16 @@ class VisitDatabase {
 
   Future<void> close() async {
     final opening = _opening;
-    if (opening != null) {
-      final db = await opening;
-      await db.close();
-      _opening = null;
+    if (opening == null) return;
+
+    final Database db;
+    try {
+      db = await opening;
+    } catch (_) {
+      // A failed open already reports to its callers and leaves no handle.
+      return;
     }
+    await db.close();
+    _opening = null;
   }
 }
